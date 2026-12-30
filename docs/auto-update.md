@@ -34,7 +34,9 @@ git push origin master
 
 内置 `GITHUB_TOKEN` 推送不会触发新的 `push` 工作流，因此脚本显式通过 `workflow_dispatch` 派发 `00 Deploy Worker`，从更新后的默认分支拉取代码、测试、迁移并部署。自动合并提交带 `[skip ci]`，即使配置 PAT 也不会额外启动 push 部署；该标记不会阻止显式 dispatch。
 
-当前 SHA 已成功部署或有部署正在运行时不重复派发；派发失败、部署失败或取消后，下次检查会补派。部署记录 fork 当前 SHA，不会记录同步前的旧 SHA。请在 Actions 中分别查看 `Sync Upstream` 和 `00 Deploy Worker`，同步成功不代表后续部署已成功。
+手动同步时可在默认分支填写 approved_upstream_sha，明确批准上游当前 HEAD 的完整 SHA，即使没有发布标记也会同步。SHA 不匹配时停止。留空及定时运行仍只跟进标记版本。
+
+仅在本次成功推送新提交后派发。当前 SHA 已成功部署或部署中时跳过。派发或部署失败后请手动运行 00 Deploy Worker 重试。部署记录 fork 当前 SHA，不会记录同步前的旧 SHA。请在 Actions 中分别查看 `Sync Upstream` 和 `00 Deploy Worker`，同步成功不代表后续部署已成功。
 
 ## 自动清除消息天数
 

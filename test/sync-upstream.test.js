@@ -70,11 +70,12 @@ function fixture(t, { customized = false, conflict = false } = {}) {
 		originHead: () => command(origin, ["rev-parse", "main"]),
 		read: (name) => readFileSync(join(checkout, name), "utf8"),
 		git: (args) => command(checkout, args),
-		async sync(hasSyncToken = false) {
+		async sync(hasSyncToken = false, approvedSha = "") {
 			return syncUpstream({
 				repository: "example/Edgechat",
 				branch: "main",
 				hasSyncToken,
+				approvedSha,
 				git: async (args) => {
 					if (rejectPush && args[0] === "push")
 						throw new Error("Branch protection rejected push");
@@ -196,38 +197,41 @@ test("工作流更新必须显式提供同步令牌，未配置时远端保持�
 	assert.equal((await f.sync(true)).dispatched, true);
 });
 
-test("推送后派发失败，下次检查对当前 SHA 补派部署", async (t) => {
+test("指定完整 SHA 仅允许同步上游当前 HEAD，重复运行不派发", async (t) => {
+	const f = fixture(t);
+	const first = f.commit("First", "first.txt");
+	const head = f.commit("Second", "second.txt");
+	await assert.rejects(f.sync(false, first), /SHA/);
+	assert.equal(f.originHead(), f.base);
+	assert.equal((await f.sync(false, head)).dispatched, true);
+	assert.equal((await f.sync(false, head)).dispatched, false);
+	assert.equal(f.requests.filter((r) => r.body).length, 1);
+});
+
+test("派发失败后无新提交不补派", async (t) => {
 	const f = fixture(t);
 	f.commit("Fix\n\nEdgeChat-Update: security", "fix.txt");
 	f.failDispatch(true);
 	await assert.rejects(f.sync(), /Dispatch failed/);
-	const release = f.originHead();
-	f.failDispatch(false);
-	assert.deepEqual(await f.sync(), {
-		updated: false,
-		dispatched: true,
-		commit: release,
-	});
-	f.setRuns([{ status: "completed", conclusion: "failure" }]);
-	assert.equal((await f.sync()).dispatched, true);
+	f.requests.length = 0;
+	assert.deepEqual(await f.sync(), { updated: false, dispatched: false });
+	assert.equal(f.requests.length, 1);
 });
 
-test("当前 SHA 已部署或部署中时不重复派发", async (t) => {
-	const f = fixture(t);
-	f.commit("Release\n\nEdgeChat-Update: stable", "release.txt");
-	await f.sync();
-	const release = f.originHead();
+test("新 SHA 已部署或部署中时不重复派发", async (t) => {
 	for (const run of [
 		{ status: "completed", conclusion: "success" },
 		{ status: "queued", conclusion: null },
 		{ status: "in_progress", conclusion: null },
 	]) {
-		f.requests.length = 0;
+		const f = fixture(t);
+		f.commit("Release\n\nEdgeChat-Update: stable", "release.txt");
 		f.setRuns([run]);
-		assert.deepEqual(await f.sync(), {
-			updated: false,
+		const result = await f.sync();
+		assert.deepEqual(result, {
+			updated: true,
 			dispatched: false,
-			commit: release,
+			commit: f.originHead(),
 		});
 		assert.equal(f.requests.length, 2);
 	}

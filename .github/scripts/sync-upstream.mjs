@@ -51,6 +51,7 @@ export async function syncUpstream({
 	repository,
 	branch,
 	hasSyncToken = false,
+	approvedSha = "",
 	git = runGit,
 	request = githubRequest,
 }) {
@@ -67,7 +68,7 @@ export async function syncUpstream({
 		`https://github.com/${UPSTREAM}.git`,
 		`+refs/heads/${upstream.default_branch}:${UPSTREAM_REF}`,
 	]);
-	const target = findUpdateCommit(
+	let target = findUpdateCommit(
 		await git([
 			"log",
 			"--first-parent",
@@ -75,14 +76,21 @@ export async function syncUpstream({
 			UPSTREAM_REF,
 		]),
 	);
+	if (approvedSha) {
+		if (approvedSha !== (await git(["rev-parse", UPSTREAM_REF]))) {
+			throw new Error("指定 SHA 与上游默认分支最新提交不一致，停止同步。");
+		}
+		target = { commit: approvedSha, kind: "reviewed" };
+	}
 	if (!target) {
 		console.log("上游没有 stable/security 发布标记，保持当前版本。");
 		return { updated: false, dispatched: false };
 	}
 
-	let updated = false;
 	try {
 		await git(["merge-base", "--is-ancestor", target.commit, "HEAD"]);
+		console.log("目标提交已同步，跳过部署。");
+		return { updated: false, dispatched: false };
 	} catch (error) {
 		if (error.code !== 1) throw error;
 		await git(["config", "user.name", "github-actions[bot]"]);
@@ -114,7 +122,6 @@ export async function syncUpstream({
 			);
 		}
 		await git(["push", "origin", `HEAD:refs/heads/${branch}`]);
-		updated = true;
 	}
 
 	const commit = await git(["rev-parse", "HEAD"]);
@@ -127,19 +134,19 @@ export async function syncUpstream({
 	);
 	if (deployedOrRunning) {
 		console.log(`${target.kind}: ${commit} 已部署或正在部署，无需重复派发。`);
-		return { updated, dispatched: false, commit };
+		return { updated: true, dispatched: false, commit };
 	}
 	// GITHUB_TOKEN 的 push 不会触发 Actions；dispatch 是官方允许的例外。
-	// 即使上次推送后派发/部署失败，下次检查也会对当前 SHA 重新派发。
 	await request(`${workflowPath}/dispatches`, { ref: branch });
 	console.log(`${target.kind}: ${commit} 已同步，已派发 Deploy Worker。`);
-	return { updated, dispatched: true, commit };
+	return { updated: true, dispatched: true, commit };
 }
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
 	syncUpstream({
 		repository: process.env.GITHUB_REPOSITORY,
 		branch: process.env.EDGECHAT_DEFAULT_BRANCH,
+		approvedSha: process.env.EDGECHAT_APPROVED_SHA,
 		hasSyncToken: process.env.EDGECHAT_HAS_SYNC_TOKEN === "true",
 	}).catch((error) => {
 		console.error(error.message);
